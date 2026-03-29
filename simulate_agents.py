@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """
-simulate_agents.py — Simulate parallel AI coding agents on a real repo
+simulate_agents.py — Rosentic sales demo tool
 
-Takes a real repo, finds commits where a human bundled backend + frontend changes,
+Takes a real repo, finds PRs where a human bundled backend + frontend changes,
 splits each into two synthetic branches (backend-only, frontend-only), then runs
 Rosentic to show the conflicts that would arise if agents had done the work in parallel.
-
-Requires: Rosentic engine (detect.py) in the same directory or on PATH.
 
 Usage:
     python simulate_agents.py /path/to/repo [--max-prs 20] [--keep-branches] [--format text]
@@ -20,18 +18,44 @@ import sys
 import time
 
 
-BACKEND_EXTS = {".py"}
 FRONTEND_EXTS = {".ts", ".tsx", ".js", ".jsx"}
+BACKEND_EXTS = {".py", ".go", ".java", ".rb", ".rs"}
 
-# Files to exclude from backend
-BACKEND_EXCLUDE = re.compile(
-    r"(^|/)(test_|conftest|setup|manage)[^/]*\.py$"
-    r"|_test\.py$"
-    r"|/tests?/"
-    r"|/migrations?/"
-)
+# Per-language test/config exclusions for backend files
+BACKEND_EXCLUDE = {
+    ".py": re.compile(
+        r"(^|/)(test_|conftest|setup|manage)[^/]*\.py$"
+        r"|_test\.py$"
+        r"|/tests?/"
+        r"|/migrations?/"
+    ),
+    ".go": re.compile(
+        r"_test\.go$"
+        r"|/testdata/"
+        r"|/mock[s_]"
+    ),
+    ".java": re.compile(
+        r"/test/"
+        r"|/tests/"
+        r"|Test\.java$"
+        r"|Tests\.java$"
+        r"|IT\.java$"
+    ),
+    ".rb": re.compile(
+        r"_spec\.rb$"
+        r"|_test\.rb$"
+        r"|/spec/"
+        r"|/test/"
+        r"|/db/migrate/"
+    ),
+    ".rs": re.compile(
+        r"/tests/"
+        r"|/benches/"
+        r"|#\[cfg\(test\)\]"
+    ),
+}
 
-# Files to exclude from frontend
+# Frontend test/config exclusions
 FRONTEND_EXCLUDE = re.compile(
     r"\.(config|d)\.(ts|js)$"
     r"|\.test\.(ts|tsx|js|jsx)$"
@@ -40,6 +64,15 @@ FRONTEND_EXCLUDE = re.compile(
     r"|/__tests__/"
     r"|/node_modules/"
 )
+
+# Directory-based split patterns: (backend_dir_prefix, frontend_dir_prefix)
+DIR_SPLITS = [
+    ("backend/", "frontend/"),
+    ("server/", "client/"),
+    ("api/", "web/"),
+    ("src/api/", "src/app/"),
+    ("src/backend/", "src/frontend/"),
+]
 
 MAX_FILES_PER_COMMIT = 50
 DETECT_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "detect.py")
@@ -68,16 +101,37 @@ def detect_default_branch(repo_path):
 
 
 def classify_files(files):
-    """Split files into backend and frontend lists, applying exclusions."""
-    backend = []
-    frontend = []
+    """Split files into backend and frontend lists.
+
+    Strategy 1: Extension-based — backend language (.py/.go/.java/.rb/.rs) vs frontend (.ts/.tsx/.js/.jsx)
+    Strategy 2: Directory-based — backend/ vs frontend/, server/ vs client/, etc.
+
+    Returns the split that produces the best (both sides non-empty) result.
+    Extension-based is preferred when it works; directory-based is the fallback.
+    """
+    # Strategy 1: extension-based split
+    backend_ext = []
+    frontend_ext = []
     for f in files:
         ext = os.path.splitext(f)[1]
-        if ext in BACKEND_EXTS and not BACKEND_EXCLUDE.search(f):
-            backend.append(f)
+        if ext in BACKEND_EXTS:
+            exclude = BACKEND_EXCLUDE.get(ext)
+            if not exclude or not exclude.search(f):
+                backend_ext.append(f)
         elif ext in FRONTEND_EXTS and not FRONTEND_EXCLUDE.search(f):
-            frontend.append(f)
-    return backend, frontend
+            frontend_ext.append(f)
+
+    if backend_ext and frontend_ext:
+        return backend_ext, frontend_ext
+
+    # Strategy 2: directory-based split
+    for be_dir, fe_dir in DIR_SPLITS:
+        backend_dir = [f for f in files if f.startswith(be_dir)]
+        frontend_dir = [f for f in files if f.startswith(fe_dir)]
+        if backend_dir and frontend_dir:
+            return backend_dir, frontend_dir
+
+    return [], []
 
 
 def find_qualifying_commits(repo_path, base_branch, max_prs, max_scan=500):
@@ -249,11 +303,6 @@ def main():
         print(f"Error: {repo_path} is not a git repository")
         sys.exit(1)
 
-    if not os.path.isfile(DETECT_PY):
-        print(f"Error: detect.py not found at {DETECT_PY}")
-        print("Place detect.py in the same directory as simulate_agents.py")
-        sys.exit(1)
-
     base_branch = detect_default_branch(repo_path)
     print(f"Using base branch: {base_branch}\n")
 
@@ -269,7 +318,9 @@ def main():
     qualifying = find_qualifying_commits(repo_path, base_branch, args.max_prs)
 
     if not qualifying:
-        print("\nNo qualifying PRs found (need commits touching both .py and .ts/.tsx/.js/.jsx files)")
+        print("\nNo qualifying PRs found (need commits touching both backend and frontend files)")
+        print("  Backend: .py, .go, .java, .rb, .rs  |  Frontend: .ts, .tsx, .js, .jsx")
+        print("  Also checks directory splits: backend/ vs frontend/, server/ vs client/, etc.")
         sys.exit(0)
 
     print(f"\nFound {len(qualifying)} qualifying PRs:\n")
